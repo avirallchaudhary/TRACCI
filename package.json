@@ -1,0 +1,17 @@
+{
+  "name": "tracci",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev:mobile": "pnpm --filter @tracci/mobile start",
+    "mobile:android": "pnpm --filter @tracci/mobile android",
+    "mobile:ios": "pnpm --filter @tracci/mobile ios",
+    "mobile:web": "pnpm --filter @tracci/mobile web",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r --if-present test"
+  }
+}

@@ -18,7 +18,7 @@ export function calculateNodeProgress(
   const visited = new Set<NodeId>();
 
   const compute = (id: NodeId): GoalProgress => {
-    const node = graph.nodes[id];
+    const node = Object.hasOwn(graph.nodes, id) ? graph.nodes[id] : undefined;
     if (!node || visited.has(id)) {
       return {
         ratio: 0,

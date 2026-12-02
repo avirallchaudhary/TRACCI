@@ -6,8 +6,11 @@ import {
   clampZoom,
   computeCameraKeepingSelectionVisible,
   computeFitForSelection,
+  computeFocusedBranchNodeIds,
+  computeMinimapProjection,
   computePinchCamera,
   computeWheelZoomCamera,
+  filterGoalTreeNodes,
   isRectVisible,
   MAX_CAMERA_ZOOM,
   MIN_CAMERA_ZOOM,
@@ -147,5 +150,60 @@ describe('@tracci/mobile goalTreeCanvasUtils', () => {
     const rightScreen =
       (deepRightNode.x + deepRightNode.width) * fit.scale + fit.translateX;
     assert.ok(rightScreen <= 900 - 22 + 1e-6);
+  });
+
+  it('computes focused branch node IDs including ancestors, descendants, prerequisites, and dependents', () => {
+    const graph = createSampleGoalGraph();
+    const focusedBranch = computeFocusedBranchNodeIds(graph, 'ms-execution');
+    assert.ok(focusedBranch);
+    assert.equal(focusedBranch.has('ms-execution'), true);
+    assert.equal(focusedBranch.has('mg-launch'), true);
+    assert.equal(focusedBranch.has('t-canvas-render'), true);
+    assert.equal(focusedBranch.has('t-release-gate'), true);
+    assert.equal(focusedBranch.has('t-types'), false);
+
+    const focusedLeaf = computeFocusedBranchNodeIds(graph, 't-label-fit');
+    assert.ok(focusedLeaf);
+    assert.equal(focusedLeaf.has('t-label-fit'), true);
+    assert.equal(focusedLeaf.has('t-font-bundle'), true);
+    assert.equal(focusedLeaf.has('ms-typography'), true);
+    assert.equal(focusedLeaf.has('mg-launch'), true);
+
+    assert.equal(computeFocusedBranchNodeIds(graph, null), null);
+    assert.equal(computeFocusedBranchNodeIds(graph, 'non-existent'), null);
+  });
+
+  it('filters goal tree nodes by text query and status without mutating graph', () => {
+    const graph = createSampleGoalGraph();
+    assert.deepEqual(filterGoalTreeNodes(graph, '', 'all'), []);
+
+    const byStatus = filterGoalTreeNodes(graph, '', 'completed');
+    assert.ok(byStatus.length > 0);
+    assert.ok(byStatus.every((n) => n.status === 'completed'));
+
+    const byQuery = filterGoalTreeNodes(graph, 'skia', 'all');
+    assert.ok(byQuery.some((n) => n.id === 't-canvas-render'));
+    assert.ok(
+      byQuery.every(
+        (n) =>
+          n.title.toLowerCase().includes('skia') ||
+          (n.description ?? '').toLowerCase().includes('skia'),
+      ),
+    );
+  });
+
+  it('projects graph bounds and clamps visible camera frame inside minimap box', () => {
+    const projection = computeMinimapProjection(
+      { x: 0, y: 0, width: 1000, height: 500 },
+      { x: -100, y: 50, width: 400, height: 250 },
+      148,
+      88,
+    );
+    assert.ok(projection.scale > 0);
+    assert.ok(projection.viewportRect);
+    assert.ok(projection.viewportRect.left >= 2);
+    assert.ok(projection.viewportRect.top >= 2);
+    assert.ok(projection.viewportRect.left + projection.viewportRect.width <= 148);
+    assert.ok(projection.viewportRect.top + projection.viewportRect.height <= 88);
   });
 });

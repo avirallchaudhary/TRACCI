@@ -1,7 +1,8 @@
-import { canvasTokens, colors, statusTokens } from '@tracci/design-tokens';
+import type { TracciColors } from '@tracci/design-tokens';
 import type { GoalNodeStatus } from '@tracci/shared-types';
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useAppTheme } from '../theme/ThemeContext.tsx';
 
 const STATUS_LEGEND_ORDER: readonly GoalNodeStatus[] = [
   'locked',
@@ -13,11 +14,11 @@ const STATUS_LEGEND_ORDER: readonly GoalNodeStatus[] = [
   'completed',
 ];
 
-/**
- * Compact command-center legend explaining the 7 node states,
- * hierarchy vs. prerequisite connectors, and core canvas gestures.
- */
+/** Compact legend explaining node states, connectors, and canvas controls. */
 export function GoalTreeLegend() {
+  const { colors, statusTokens, canvasTokens } = useAppTheme();
+  const styles = useMemo(() => createStyles(colors), [colors]);
+
   const hintText =
     Platform.OS === 'web'
       ? 'Scroll to zoom · Drag to pan · Click node to inspect · Fit resets view'
@@ -70,60 +71,61 @@ export function GoalTreeLegend() {
   );
 }
 
-const styles = StyleSheet.create({
-  bar: {
-    backgroundColor: colors.surfaceMuted,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    paddingVertical: 6,
-  },
-  scrollContent: {
-    paddingHorizontal: 14,
-    alignItems: 'center',
-    gap: 12,
-  },
-  section: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  item: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  solidLine: {
-    width: 14,
-    height: 2,
-    borderRadius: 1,
-  },
-  dashedRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-  },
-  dashSegment: {
-    width: 5,
-    height: 2,
-    borderRadius: 1,
-  },
-  label: {
-    color: colors.textSecondary,
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  divider: {
-    width: 1,
-    height: 14,
-    backgroundColor: colors.border,
-  },
-  hint: {
-    color: colors.textDim,
-    fontSize: 11,
-  },
-});
+const createStyles = (colors: TracciColors) =>
+  StyleSheet.create({
+    bar: {
+      backgroundColor: colors.surfaceMuted,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.border,
+      paddingVertical: 6,
+    },
+    scrollContent: {
+      paddingHorizontal: 14,
+      alignItems: 'center',
+      gap: 12,
+    },
+    section: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    item: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+    },
+    dot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+    },
+    solidLine: {
+      width: 14,
+      height: 2,
+      borderRadius: 1,
+    },
+    dashedRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+    },
+    dashSegment: {
+      width: 5,
+      height: 2,
+      borderRadius: 1,
+    },
+    label: {
+      color: colors.textSecondary,
+      fontSize: 11,
+      fontWeight: '600',
+    },
+    divider: {
+      width: 1,
+      height: 14,
+      backgroundColor: colors.border,
+    },
+    hint: {
+      color: colors.textDim,
+      fontSize: 11,
+    },
+  });

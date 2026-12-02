@@ -1,13 +1,13 @@
-import { canvasTokens, colors, statusTokens } from '@tracci/design-tokens';
+import type { TracciCanvasTokens, TracciColors } from '@tracci/design-tokens';
 import { calculateNodeProgress, getChildNodes } from '@tracci/goal-engine';
 import type {
   EngineAction,
-  EngineActionResult,
+  EngineError,
   GoalGraph,
   GoalNodeKind,
   NodeId,
 } from '@tracci/shared-types';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -18,6 +18,12 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getValidNodeActions } from '../data/sampleGoalTree.ts';
+import { getPrerequisiteCandidates } from '../state/nodeBuilders.ts';
+import { useAppTheme } from '../theme/ThemeContext.tsx';
+
+export type NodeActionDispatchResult =
+  | { ok: true }
+  | { ok: false; error: Pick<EngineError, 'message'> };
 
 export interface NodeDetailSheetProps {
   graph: GoalGraph;
@@ -25,11 +31,23 @@ export interface NodeDetailSheetProps {
   variant?: 'sidebar' | 'bottom';
   onClose: () => void;
   onSelectNode: (nodeId: NodeId) => void;
+  onEditNode?: (nodeId: NodeId) => void;
+  onAddTask?: (parentId: NodeId) => void;
+  onAddMilestone?: (parentId: NodeId) => void;
+  onDeleteNode?: (nodeId: NodeId) => void;
+  onAddPrerequisite?: (
+    nodeId: NodeId,
+    prerequisiteId: NodeId,
+  ) => NodeActionDispatchResult | Promise<NodeActionDispatchResult>;
+  onRemovePrerequisite?: (
+    nodeId: NodeId,
+    prerequisiteId: NodeId,
+  ) => NodeActionDispatchResult | Promise<NodeActionDispatchResult>;
   onExecuteAction: (
     nodeId: NodeId,
     action: EngineAction,
     rejectionReason?: string,
-  ) => EngineActionResult;
+  ) => NodeActionDispatchResult | Promise<NodeActionDispatchResult>;
 }
 
 const KIND_DISPLAY: Record<GoalNodeKind, string> = {
@@ -57,20 +75,101 @@ export function NodeDetailSheet({
   variant = 'bottom',
   onClose,
   onSelectNode,
+  onEditNode,
+  onAddTask,
+  onAddMilestone,
+  onDeleteNode,
+  onAddPrerequisite,
+  onRemovePrerequisite,
   onExecuteAction,
 }: NodeDetailSheetProps) {
   const insets = useSafeAreaInsets();
-  const node = graph.nodes[nodeId];
+  const { colors, statusTokens, canvasTokens } = useAppTheme();
+  const styles = useMemo(
+    () => createStyles(colors, canvasTokens),
+    [colors, canvasTokens],
+  );
+  const node = Object.hasOwn(graph.nodes, nodeId) ? graph.nodes[nodeId] : undefined;
 
-  const [rejecting, setRejecting] = useState(false);
-  const [rejectionInput, setRejectionInput] = useState('');
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [formState, setFormState] = useState<{
+    nodeId: NodeId;
+    rejecting: boolean;
+    rejectionInput: string;
+    errorMessage: string | null;
+    addingPrereq: boolean;
+    prereqBusy: boolean;
+    prereqError: string | null;
+  }>({
+    nodeId,
+    rejecting: false,
+    rejectionInput: '',
+    errorMessage: null,
+    addingPrereq: false,
+    prereqBusy: false,
+    prereqError: null,
+  });
 
-  useEffect(() => {
-    setRejecting(false);
-    setRejectionInput('');
-    setErrorMessage(null);
-  }, [nodeId]);
+  const rejecting = formState.nodeId === nodeId ? formState.rejecting : false;
+  const rejectionInput = formState.nodeId === nodeId ? formState.rejectionInput : '';
+  const errorMessage = formState.nodeId === nodeId ? formState.errorMessage : null;
+  const addingPrereq = formState.nodeId === nodeId ? formState.addingPrereq : false;
+  const prereqBusy = formState.nodeId === nodeId ? formState.prereqBusy : false;
+  const prereqError = formState.nodeId === nodeId ? formState.prereqError : null;
+
+  const setRejecting = (next: boolean) =>
+    setFormState((prev) => ({
+      nodeId,
+      rejecting: next,
+      rejectionInput: prev.nodeId === nodeId ? prev.rejectionInput : '',
+      errorMessage: prev.nodeId === nodeId ? prev.errorMessage : null,
+      addingPrereq: prev.nodeId === nodeId ? prev.addingPrereq : false,
+      prereqBusy: false,
+      prereqError: prev.nodeId === nodeId ? prev.prereqError : null,
+    }));
+
+  const setRejectionInput = (next: string) =>
+    setFormState((prev) => ({
+      nodeId,
+      rejecting: prev.nodeId === nodeId ? prev.rejecting : true,
+      rejectionInput: next,
+      errorMessage: prev.nodeId === nodeId ? prev.errorMessage : null,
+      addingPrereq: prev.nodeId === nodeId ? prev.addingPrereq : false,
+      prereqBusy: false,
+      prereqError: prev.nodeId === nodeId ? prev.prereqError : null,
+    }));
+
+  const setErrorMessage = (next: string | null) =>
+    setFormState((prev) => ({
+      nodeId,
+      rejecting: prev.nodeId === nodeId ? prev.rejecting : false,
+      rejectionInput: prev.nodeId === nodeId ? prev.rejectionInput : '',
+      errorMessage: next,
+      addingPrereq: prev.nodeId === nodeId ? prev.addingPrereq : false,
+      prereqBusy: false,
+      prereqError: prev.nodeId === nodeId ? prev.prereqError : null,
+    }));
+
+  const setAddingPrereq = (next: boolean) =>
+    setFormState((prev) => ({
+      nodeId,
+      rejecting: prev.nodeId === nodeId ? prev.rejecting : false,
+      rejectionInput: prev.nodeId === nodeId ? prev.rejectionInput : '',
+      errorMessage: prev.nodeId === nodeId ? prev.errorMessage : null,
+      addingPrereq: next,
+      prereqBusy: false,
+      prereqError: null,
+    }));
+
+  const setPrereqState = (busy: boolean, err: string | null, open = addingPrereq) =>
+    setFormState((prev) => ({
+      nodeId,
+      rejecting: prev.nodeId === nodeId ? prev.rejecting : false,
+      rejectionInput: prev.nodeId === nodeId ? prev.rejectionInput : '',
+      errorMessage: prev.nodeId === nodeId ? prev.errorMessage : null,
+      addingPrereq: open,
+      prereqBusy: busy,
+      prereqError: err,
+    }));
 
   const progress = useMemo(
     () => (node ? calculateNodeProgress(graph, node.id) : null),
@@ -87,6 +186,11 @@ export function NodeDetailSheet({
     [graph, node],
   );
 
+  const prerequisiteCandidates = useMemo(
+    () => (node ? getPrerequisiteCandidates(graph, node.id) : []),
+    [graph, node],
+  );
+
   if (!node || !progress) {
     return null;
   }
@@ -100,27 +204,27 @@ export function NodeDetailSheet({
   const isParent = node.kind === 'main_goal' || node.kind === 'milestone';
   const isSidebar = variant === 'sidebar';
 
-  const handleActionPress = (action: EngineAction) => {
+  const handleActionPress = async (action: EngineAction) => {
     setErrorMessage(null);
     if (action === 'reject') {
       setRejecting(true);
       return;
     }
 
-    const result = onExecuteAction(node.id, action);
+    const result = await onExecuteAction(node.id, action);
     if (!result.ok) {
       setErrorMessage(result.error.message);
     }
   };
 
-  const handleConfirmReject = () => {
+  const handleConfirmReject = async () => {
     const trimmed = rejectionInput.trim();
     if (trimmed.length === 0) {
       setErrorMessage('Please enter a non-empty rejection reason.');
       return;
     }
 
-    const result = onExecuteAction(node.id, 'reject', trimmed);
+    const result = await onExecuteAction(node.id, 'reject', trimmed);
     if (!result.ok) {
       setErrorMessage(result.error.message);
       return;
@@ -131,11 +235,37 @@ export function NodeDetailSheet({
     setErrorMessage(null);
   };
 
+  const handleSelectPrerequisiteCandidate = async (prereqId: NodeId) => {
+    if (!onAddPrerequisite || prereqBusy) {
+      return;
+    }
+    setPrereqState(true, null, true);
+    const result = await onAddPrerequisite(node.id, prereqId);
+    if (!result.ok) {
+      setPrereqState(false, result.error.message, true);
+      return;
+    }
+    setPrereqState(false, null, false);
+  };
+
+  const handleRemovePrerequisitePress = async (prereqId: NodeId) => {
+    if (!onRemovePrerequisite || prereqBusy) {
+      return;
+    }
+    setPrereqState(true, null, addingPrereq);
+    const result = await onRemovePrerequisite(node.id, prereqId);
+    if (!result.ok) {
+      setPrereqState(false, result.error.message, addingPrereq);
+      return;
+    }
+    setPrereqState(false, null, addingPrereq);
+  };
+
   const noActionReason =
     node.status === 'locked'
       ? incompletePrereqs.length > 0
         ? `Locked until ${incompletePrereqs.map((p) => `"${p.title}"`).join(', ')} complete.`
-        : 'Locked until its parent branch and prior main goals unlock.'
+        : 'Locked until its parent branch and prerequisites unlock.'
       : isParent
         ? node.requiresApproval
           ? 'Advances to Submitted automatically once all required children complete.'
@@ -179,6 +309,18 @@ export function NodeDetailSheet({
               {node.requiresApproval ? 'Approval Gate' : 'Direct Complete'}
             </Text>
           </View>
+          {node.priority ? (
+            <View style={styles.priorityPill}>
+              <Text style={styles.priorityPillText}>
+                {node.priority.toUpperCase()}
+              </Text>
+            </View>
+          ) : null}
+          {node.deadline ? (
+            <View style={styles.deadlinePill}>
+              <Text style={styles.deadlinePillText}>Due {node.deadline}</Text>
+            </View>
+          ) : null}
         </View>
 
         <Pressable
@@ -224,6 +366,76 @@ export function NodeDetailSheet({
             />
           </View>
         </View>
+
+        {/* Structure & editing actions */}
+        {onEditNode || onDeleteNode || (isParent && (onAddTask || onAddMilestone)) ? (
+          <View style={styles.rowBlock}>
+            <Text style={styles.sectionLabel}>NODE STRUCTURE</Text>
+            <View style={styles.actionRow}>
+              {onEditNode ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit ${node.title}`}
+                  onPress={() => onEditNode(node.id)}
+                  style={({ pressed }) => [
+                    styles.actionBtn,
+                    styles.toneNeutral,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.actionBtnText}>Edit</Text>
+                </Pressable>
+              ) : null}
+              {isParent && onAddTask ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Add task under ${node.title}`}
+                  onPress={() => onAddTask(node.id)}
+                  style={({ pressed }) => [
+                    styles.actionBtn,
+                    styles.toneAccent,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.actionBtnText}>+ Task</Text>
+                </Pressable>
+              ) : null}
+              {isParent && onAddMilestone ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Add milestone under ${node.title}`}
+                  onPress={() => onAddMilestone(node.id)}
+                  style={({ pressed }) => [
+                    styles.actionBtn,
+                    styles.tonePrimary,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.actionBtnText}>+ Milestone</Text>
+                </Pressable>
+              ) : null}
+              {onDeleteNode ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Delete ${node.title}`}
+                  onPress={() => onDeleteNode(node.id)}
+                  style={({ pressed }) => [
+                    styles.actionBtn,
+                    styles.toneDanger,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.actionBtnText}>Delete</Text>
+                </Pressable>
+              ) : null}
+            </View>
+            {node.kind === 'task' ? (
+              <Text style={styles.mutedText}>
+                Tasks are leaf execution steps. Add a Milestone branch to organize nested steps.
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
 
         {/* Valid Goal Engine actions placed high for quick access */}
         <View style={styles.rowBlock}>
@@ -390,36 +602,124 @@ export function NodeDetailSheet({
         ) : null}
 
         {/* Prerequisites */}
-        {prerequisites.length > 0 ? (
+        {prerequisites.length > 0 || onAddPrerequisite ? (
           <View style={styles.rowBlock}>
-            <Text style={styles.sectionLabel}>
-              PREREQUISITES ({prerequisites.filter((p) => p.status === 'completed').length}/
-              {prerequisites.length} met)
-            </Text>
-            <View style={styles.listStack}>
-              {prerequisites.map((prereq) => {
-                const prereqToken = statusTokens[prereq.status];
-                return (
-                  <Pressable
-                    key={prereq.id}
-                    onPress={() => onSelectNode(prereq.id)}
-                    style={({ pressed }) => [
-                      styles.linkRow,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Text style={styles.linkRowTitle} numberOfLines={1}>
-                      {prereq.title}
-                    </Text>
-                    <Text
-                      style={[styles.inlineStatus, { color: prereqToken.badgeText }]}
-                    >
-                      {prereqToken.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionLabel}>
+                PREREQUISITES (
+                {prerequisites.filter((p) => p.status === 'completed').length}/
+                {prerequisites.length} met)
+              </Text>
+              {onAddPrerequisite ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    addingPrereq ? 'Close prerequisite picker' : `Add prerequisite to ${node.title}`
+                  }
+                  disabled={prereqBusy}
+                  onPress={() => setAddingPrereq(!addingPrereq)}
+                  style={({ pressed }) => [
+                    styles.inlineActionBtn,
+                    addingPrereq && styles.inlineActionBtnActive,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.inlineActionBtnText}>
+                    {addingPrereq ? 'Close Picker' : '+ Add Prerequisite'}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
+
+            {prereqError ? (
+              <View style={styles.errorBanner}>
+                <Text style={styles.errorBannerText}>{prereqError}</Text>
+              </View>
+            ) : null}
+
+            {prerequisites.length > 0 ? (
+              <View style={styles.listStack}>
+                {prerequisites.map((prereq) => {
+                  const prereqToken = statusTokens[prereq.status];
+                  return (
+                    <View key={prereq.id} style={styles.prereqRow}>
+                      <Pressable
+                        onPress={() => onSelectNode(prereq.id)}
+                        style={({ pressed }) => [
+                          styles.prereqMainLink,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.linkRowTitle} numberOfLines={1}>
+                          {prereq.title}
+                        </Text>
+                        <Text
+                          style={[styles.inlineStatus, { color: prereqToken.badgeText }]}
+                        >
+                          {prereqToken.label}
+                        </Text>
+                      </Pressable>
+                      {onRemovePrerequisite ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove prerequisite ${prereq.title}`}
+                          disabled={prereqBusy}
+                          onPress={() => void handleRemovePrerequisitePress(prereq.id)}
+                          style={({ pressed }) => [
+                            styles.removePrereqBtn,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Text style={styles.removePrereqBtnText}>Remove</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+            ) : (
+              <Text style={styles.mutedText}>No prerequisites assigned.</Text>
+            )}
+
+            {addingPrereq ? (
+              <View style={styles.prereqPickerCard}>
+                <Text style={styles.sectionLabel}>SELECT SAME-GOAL PREREQUISITE</Text>
+                {prerequisiteCandidates.length === 0 ? (
+                  <Text style={styles.mutedText}>
+                    No additional eligible nodes exist inside this Goal Tree.
+                  </Text>
+                ) : (
+                  <View style={styles.listStack}>
+                    {prerequisiteCandidates.map((candidate) => {
+                      const candidateToken = statusTokens[candidate.status];
+                      return (
+                        <Pressable
+                          key={candidate.id}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Require ${candidate.title}`}
+                          disabled={prereqBusy}
+                          onPress={() => void handleSelectPrerequisiteCandidate(candidate.id)}
+                          style={({ pressed }) => [
+                            styles.candidateRow,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <View style={styles.candidateTextCol}>
+                            <Text numberOfLines={1} style={styles.linkRowTitle}>
+                              {candidate.title}
+                            </Text>
+                            <Text style={styles.candidateMeta}>
+                              {KIND_DISPLAY[candidate.kind]} · {candidateToken.label}
+                            </Text>
+                          </View>
+                          <Text style={styles.candidateAddText}>+ Link</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
+              </View>
+            ) : null}
           </View>
         ) : null}
       </ScrollView>
@@ -427,265 +727,374 @@ export function NodeDetailSheet({
   );
 }
 
-const styles = StyleSheet.create({
-  basePanel: {
-    backgroundColor: colors.surface,
-    paddingHorizontal: 14,
-    paddingTop: 12,
-  },
-  sidebarPanel: {
-    width: 340,
-    borderLeftWidth: 1,
-    borderLeftColor: colors.border,
-    paddingBottom: 14,
-  },
-  bottomSheet: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    maxHeight: '46%',
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 8,
-  },
-  badgeRow: {
-    flex: 1,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 5,
-  },
-  pill: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  pillText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  metaPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: 6,
-    backgroundColor: colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  metaPillText: {
-    color: colors.textSecondary,
-    fontSize: 10,
-    fontWeight: '600',
-  },
-  closeBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    backgroundColor: colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  closeBtnText: {
-    color: colors.textSecondary,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  scroll: {
-    flex: 1,
-  },
-  scrollContent: {
-    gap: 11,
-    paddingBottom: 8,
-  },
-  title: {
-    color: colors.text,
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  description: {
-    color: colors.textSecondary,
-    fontSize: 12.5,
-    lineHeight: 18,
-  },
-  sectionCard: {
-    backgroundColor: colors.surfaceMuted,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 10,
-    gap: 6,
-  },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  sectionLabel: {
-    color: colors.textDim,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.9,
-  },
-  sectionValue: {
-    color: colors.text,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  progressTrack: {
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: canvasTokens.progressTrack,
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    borderRadius: 3,
-  },
-  rowBlock: {
-    gap: 6,
-  },
-  listStack: {
-    gap: 5,
-  },
-  linkRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    backgroundColor: colors.surfaceMuted,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-  },
-  linkRowTitle: {
-    flex: 1,
-    color: colors.text,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  inlineStatus: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  mutedText: {
-    color: colors.textSecondary,
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  rejectionCard: {
-    backgroundColor: 'rgba(244, 63, 94, 0.1)',
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: 'rgba(244, 63, 94, 0.45)',
-    padding: 10,
-    gap: 4,
-  },
-  rejectionLabel: {
-    color: '#FDA4AF',
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.9,
-  },
-  rejectionCurrent: {
-    color: colors.text,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  historyList: {
-    marginTop: 2,
-    gap: 2,
-  },
-  historyItem: {
-    color: colors.textSecondary,
-    fontSize: 11,
-  },
-  errorBanner: {
-    backgroundColor: 'rgba(244, 63, 94, 0.16)',
-    borderWidth: 1,
-    borderColor: colors.danger,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-  },
-  errorBannerText: {
-    color: '#FDA4AF',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  rejectPrompt: {
-    backgroundColor: colors.surfaceMuted,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.danger,
-    padding: 10,
-    gap: 8,
-  },
-  rejectInput: {
-    minHeight: 54,
-    color: colors.text,
-    backgroundColor: colors.background,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    fontSize: 13,
-    textAlignVertical: 'top',
-  },
-  rejectActions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 8,
-  },
-  actionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  actionBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  toneAccent: {
-    backgroundColor: 'rgba(0, 212, 255, 0.16)',
-    borderColor: colors.accent,
-  },
-  tonePrimary: {
-    backgroundColor: 'rgba(139, 92, 246, 0.22)',
-    borderColor: colors.primary,
-  },
-  toneSuccess: {
-    backgroundColor: 'rgba(34, 197, 94, 0.18)',
-    borderColor: colors.success,
-  },
-  toneDanger: {
-    backgroundColor: 'rgba(244, 63, 94, 0.2)',
-    borderColor: colors.danger,
-  },
-  toneNeutral: {
-    backgroundColor: colors.surfaceMuted,
-    borderColor: colors.border,
-  },
-  actionBtnText: {
-    color: colors.text,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  pressed: {
-    opacity: 0.78,
-  },
-});
+const createStyles = (colors: TracciColors, canvasTokens: TracciCanvasTokens) =>
+  StyleSheet.create({
+    basePanel: {
+      backgroundColor: colors.surface,
+      paddingHorizontal: 14,
+      paddingTop: 12,
+    },
+    sidebarPanel: {
+      width: 340,
+      borderLeftWidth: 1,
+      borderLeftColor: colors.border,
+      paddingBottom: 14,
+    },
+    bottomSheet: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      maxHeight: '46%',
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+      borderTopLeftRadius: 16,
+      borderTopRightRadius: 16,
+    },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      justifyContent: 'space-between',
+      gap: 8,
+      marginBottom: 8,
+    },
+    badgeRow: {
+      flex: 1,
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 5,
+    },
+    pill: {
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 6,
+    },
+    pillText: {
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    metaPill: {
+      paddingHorizontal: 7,
+      paddingVertical: 3,
+      borderRadius: 6,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    metaPillText: {
+      color: colors.textSecondary,
+      fontSize: 10,
+      fontWeight: '600',
+    },
+    priorityPill: {
+      paddingHorizontal: 7,
+      paddingVertical: 3,
+      borderRadius: 6,
+      backgroundColor: colors.primarySoft,
+      borderWidth: 1,
+      borderColor: colors.primaryBorder,
+    },
+    priorityPillText: {
+      color: colors.primaryText,
+      fontSize: 10,
+      fontWeight: '700',
+    },
+    deadlinePill: {
+      paddingHorizontal: 7,
+      paddingVertical: 3,
+      borderRadius: 6,
+      backgroundColor: colors.accentSoft,
+      borderWidth: 1,
+      borderColor: colors.accent,
+    },
+    deadlinePillText: {
+      color: colors.accentText,
+      fontSize: 10,
+      fontWeight: '700',
+    },
+    closeBtn: {
+      width: 28,
+      height: 28,
+      borderRadius: 8,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    closeBtnText: {
+      color: colors.textSecondary,
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    scroll: {
+      flex: 1,
+    },
+    scrollContent: {
+      gap: 11,
+      paddingBottom: 8,
+    },
+    title: {
+      color: colors.text,
+      fontSize: 16,
+      fontWeight: '700',
+    },
+    description: {
+      color: colors.textSecondary,
+      fontSize: 12.5,
+      lineHeight: 18,
+    },
+    sectionCard: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 10,
+      gap: 6,
+    },
+    sectionHeaderRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+    },
+    sectionLabel: {
+      color: colors.textDim,
+      fontSize: 10,
+      fontWeight: '700',
+      letterSpacing: 0.9,
+    },
+    sectionValue: {
+      color: colors.text,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    progressTrack: {
+      height: 5,
+      borderRadius: 3,
+      backgroundColor: canvasTokens.progressTrack,
+      overflow: 'hidden',
+    },
+    progressFill: {
+      height: '100%',
+      borderRadius: 3,
+    },
+    rowBlock: {
+      gap: 6,
+    },
+    listStack: {
+      gap: 5,
+    },
+    linkRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+    },
+    linkRowTitle: {
+      flex: 1,
+      color: colors.text,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    inlineStatus: {
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    mutedText: {
+      color: colors.textSecondary,
+      fontSize: 12,
+      lineHeight: 17,
+    },
+    rejectionCard: {
+      backgroundColor: colors.dangerSurface,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.dangerBorder,
+      padding: 10,
+      gap: 4,
+    },
+    rejectionLabel: {
+      color: colors.dangerText,
+      fontSize: 10,
+      fontWeight: '700',
+      letterSpacing: 0.9,
+    },
+    rejectionCurrent: {
+      color: colors.text,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    historyList: {
+      marginTop: 2,
+      gap: 2,
+    },
+    historyItem: {
+      color: colors.textSecondary,
+      fontSize: 11,
+    },
+    errorBanner: {
+      backgroundColor: colors.dangerSurface,
+      borderWidth: 1,
+      borderColor: colors.dangerBorder,
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+    },
+    errorBannerText: {
+      color: colors.dangerText,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    rejectPrompt: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.danger,
+      padding: 10,
+      gap: 8,
+    },
+    rejectInput: {
+      minHeight: 54,
+      color: colors.text,
+      backgroundColor: colors.background,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      fontSize: 13,
+      textAlignVertical: 'top',
+    },
+    rejectActions: {
+      flexDirection: 'row',
+      justifyContent: 'flex-end',
+      gap: 8,
+    },
+    actionRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    actionBtn: {
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 8,
+      borderWidth: 1,
+    },
+    toneAccent: {
+      backgroundColor: colors.accentSoft,
+      borderColor: colors.accent,
+    },
+    tonePrimary: {
+      backgroundColor: colors.primarySoft,
+      borderColor: colors.primaryBorder,
+    },
+    toneSuccess: {
+      backgroundColor: colors.successSurface,
+      borderColor: colors.successBorder,
+    },
+    toneDanger: {
+      backgroundColor: colors.dangerSurface,
+      borderColor: colors.dangerBorder,
+    },
+    toneNeutral: {
+      backgroundColor: colors.surfaceMuted,
+      borderColor: colors.border,
+    },
+    actionBtnText: {
+      color: colors.text,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    inlineActionBtn: {
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 6,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surfaceMuted,
+    },
+    inlineActionBtnActive: {
+      borderColor: colors.accent,
+      backgroundColor: colors.accentSoft,
+    },
+    inlineActionBtnText: {
+      color: colors.accentText,
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    prereqRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    prereqMainLink: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+    },
+    removePrereqBtn: {
+      paddingHorizontal: 9,
+      paddingVertical: 7,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: colors.dangerBorder,
+      backgroundColor: colors.dangerSurface,
+    },
+    removePrereqBtnText: {
+      color: colors.dangerText,
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    prereqPickerCard: {
+      backgroundColor: colors.background,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 10,
+      gap: 8,
+      marginTop: 2,
+    },
+    candidateRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+    },
+    candidateTextCol: {
+      flex: 1,
+      gap: 1,
+    },
+    candidateMeta: {
+      color: colors.textDim,
+      fontSize: 10.5,
+    },
+    candidateAddText: {
+      color: colors.accentText,
+      fontSize: 11.5,
+      fontWeight: '700',
+    },
+    pressed: {
+      opacity: 0.78,
+    },
+  });

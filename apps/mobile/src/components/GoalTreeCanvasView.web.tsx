@@ -1,7 +1,7 @@
 import { WithSkiaWeb } from '@shopify/react-native-skia/lib/module/web';
-import { colors } from '@tracci/design-tokens';
 import React from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { useAppTheme } from '../theme/ThemeContext.tsx';
 import type {
   GoalTreeCanvasHandle,
   GoalTreeCanvasProps,
@@ -14,10 +14,13 @@ const SKIA_WEB_OPTIONS = {
 };
 
 function SkiaLoadingFallback() {
+  const { colors } = useAppTheme();
   return (
-    <View style={styles.fallback}>
+    <View style={[styles.fallback, { backgroundColor: colors.background }]}>
       <ActivityIndicator size="small" color={colors.accent} />
-      <Text style={styles.fallbackText}>Initializing Skia Canvas…</Text>
+      <Text style={[styles.fallbackText, { color: colors.textSecondary }]}>
+        Loading canvas…
+      </Text>
     </View>
   );
 }
@@ -40,13 +43,11 @@ export function GoalTreeCanvasView(props: GoalTreeCanvasProps) {
 const styles = StyleSheet.create({
   fallback: {
     flex: 1,
-    backgroundColor: colors.background,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
   },
   fallbackText: {
-    color: colors.textSecondary,
     fontSize: 13,
     fontWeight: '600',
   },

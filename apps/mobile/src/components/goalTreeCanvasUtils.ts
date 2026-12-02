@@ -6,6 +6,12 @@ import {
   type Point,
   type PositionedEdge,
 } from '@tracci/graph-layout';
+import type {
+  GoalGraph,
+  GoalNode,
+  GoalNodeStatus,
+  NodeId,
+} from '@tracci/shared-types';
 
 export const MIN_CAMERA_ZOOM = 0.35;
 export const MAX_CAMERA_ZOOM = 2.0;
@@ -316,4 +322,143 @@ export function getVisibleWorldBounds(
     width: bottomRight.x - topLeft.x,
     height: bottomRight.y - topLeft.y,
   };
+}
+
+/**
+ * Returns the focused branch node IDs around `focusNodeId` (itself, ancestors,
+ * descendants, direct prerequisites, and direct dependents) for Focus Mode.
+ */
+export function computeFocusedBranchNodeIds(
+  graph: GoalGraph,
+  focusNodeId: NodeId | null,
+): ReadonlySet<NodeId> | null {
+  if (!focusNodeId || !Object.hasOwn(graph.nodes, focusNodeId)) {
+    return null;
+  }
+
+  const focused = new Set<NodeId>();
+  focused.add(focusNodeId);
+
+  // Ancestors up to root
+  let cursor = graph.nodes[focusNodeId].parentId;
+  let guard = 0;
+  while (cursor && Object.hasOwn(graph.nodes, cursor) && guard < 200) {
+    focused.add(cursor);
+    cursor = graph.nodes[cursor].parentId;
+    guard += 1;
+  }
+
+  // Descendants under focusNodeId
+  const childrenByParent = new Map<NodeId, NodeId[]>();
+  for (const node of Object.values(graph.nodes)) {
+    if (node.parentId) {
+      const list = childrenByParent.get(node.parentId) ?? [];
+      list.push(node.id);
+      childrenByParent.set(node.parentId, list);
+    }
+  }
+  const queue: NodeId[] = [focusNodeId];
+  let idx = 0;
+  while (idx < queue.length) {
+    const current = queue[idx++];
+    for (const childId of childrenByParent.get(current) ?? []) {
+      if (!focused.has(childId)) {
+        focused.add(childId);
+        queue.push(childId);
+      }
+    }
+  }
+
+  // Direct prerequisites and direct dependents of the focus node
+  for (const prereqId of graph.nodes[focusNodeId].prerequisiteIds) {
+    if (Object.hasOwn(graph.nodes, prereqId)) {
+      focused.add(prereqId);
+    }
+  }
+  for (const candidate of Object.values(graph.nodes)) {
+    if (candidate.prerequisiteIds.includes(focusNodeId)) {
+      focused.add(candidate.id);
+    }
+  }
+
+  return focused;
+}
+
+/** Filters nodes inside `graph` by optional text query and optional status filter. */
+export function filterGoalTreeNodes(
+  graph: GoalGraph,
+  query: string,
+  statusFilter: GoalNodeStatus | 'all',
+): GoalNode[] {
+  const cleanQuery = query.trim().toLowerCase();
+  const hasQuery = cleanQuery.length > 0;
+  const hasStatus = statusFilter !== 'all';
+  if (!hasQuery && !hasStatus) {
+    return [];
+  }
+
+  return Object.values(graph.nodes)
+    .filter((node) => {
+      if (hasStatus && node.status !== statusFilter) {
+        return false;
+      }
+      if (!hasQuery) {
+        return true;
+      }
+      const inTitle = node.title.toLowerCase().includes(cleanQuery);
+      const inDesc = (node.description ?? '').toLowerCase().includes(cleanQuery);
+      return inTitle || inDesc;
+    })
+    .sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+}
+
+export interface MinimapProjection {
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  viewportRect: {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null;
+}
+
+/** Projects graph world bounds and visible camera bounds into minimap coordinates. */
+export function computeMinimapProjection(
+  graphBounds: LayoutBounds,
+  visibleBounds: LayoutBounds | null,
+  boxWidth: number,
+  boxHeight: number,
+  padding = 8,
+): MinimapProjection {
+  const safeW = Math.max(graphBounds.width, 1);
+  const safeH = Math.max(graphBounds.height, 1);
+  const innerW = Math.max(boxWidth - padding * 2, 1);
+  const innerH = Math.max(boxHeight - padding * 2, 1);
+  const scale = Math.min(innerW / safeW, innerH / safeH);
+  const offsetX = padding + (innerW - safeW * scale) / 2 - graphBounds.x * scale;
+  const offsetY = padding + (innerH - safeH * scale) / 2 - graphBounds.y * scale;
+
+  let viewportRect: MinimapProjection['viewportRect'] = null;
+  if (visibleBounds && visibleBounds.width > 0 && visibleBounds.height > 0) {
+    const rawLeft = visibleBounds.x * scale + offsetX;
+    const rawTop = visibleBounds.y * scale + offsetY;
+    const rawRight = (visibleBounds.x + visibleBounds.width) * scale + offsetX;
+    const rawBottom = (visibleBounds.y + visibleBounds.height) * scale + offsetY;
+
+    const clampedLeft = Math.max(2, Math.min(boxWidth - 8, rawLeft));
+    const clampedTop = Math.max(2, Math.min(boxHeight - 8, rawTop));
+    const clampedRight = Math.max(clampedLeft + 6, Math.min(boxWidth - 2, rawRight));
+    const clampedBottom = Math.max(clampedTop + 6, Math.min(boxHeight - 2, rawBottom));
+
+    viewportRect = {
+      left: clampedLeft,
+      top: clampedTop,
+      width: clampedRight - clampedLeft,
+      height: clampedBottom - clampedTop,
+    };
+  }
+
+  return { scale, offsetX, offsetY, viewportRect };
 }

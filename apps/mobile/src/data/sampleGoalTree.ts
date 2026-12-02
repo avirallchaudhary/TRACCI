@@ -195,36 +195,86 @@ export function getSampleGoalTreeBlueprint(): readonly GoalTreeInput[] {
   ];
 }
 
-/**
- * Builds the prototype GoalGraph exclusively through valid Goal Engine API calls
- * so all 7 GoalNodeStatus values are represented legally.
- */
-export function createSampleGoalGraph(): GoalGraph {
-  let graph = applyStep(
-    createGoalGraph(getSampleGoalTreeBlueprint()),
-    'createGoalGraph',
+function scopeTreeIds(
+  tree: GoalTreeInput,
+  goalId: GoalId,
+  suffix: string,
+): GoalTreeInput {
+  const scopeId = (id: NodeId): NodeId => (suffix ? `${id}${suffix}` : id);
+  return {
+    ...tree,
+    id: scopeId(tree.id),
+    goalId,
+    parentId: tree.parentId === null ? null : scopeId(tree.parentId),
+    ...(tree.prerequisiteIds !== undefined
+      ? { prerequisiteIds: tree.prerequisiteIds.map(scopeId) }
+      : {}),
+    ...(tree.children !== undefined
+      ? {
+          children: tree.children.map((child) =>
+            scopeTreeIds(child, goalId, suffix),
+          ),
+        }
+      : {}),
+  };
+}
+
+function buildSampleGoalGraphWithIds(
+  goalId: GoalId,
+  suffix: string,
+): GoalGraph {
+  const scopeId = (id: NodeId): NodeId => (suffix ? `${id}${suffix}` : id);
+  const blueprint = getSampleGoalTreeBlueprint().map((root) =>
+    scopeTreeIds(root, goalId, suffix),
   );
 
+  let graph = applyStep(createGoalGraph(blueprint), 'createGoalGraph');
+
   // Branch 1 -> auto-completes ms-architecture once both required tasks complete.
-  graph = applyStep(startNode(graph, 't-types'), 'start t-types');
-  graph = applyStep(completeNode(graph, 't-types'), 'complete t-types');
-  graph = applyStep(startNode(graph, 't-layout'), 'start t-layout');
-  graph = applyStep(completeNode(graph, 't-layout'), 'complete t-layout');
+  graph = applyStep(startNode(graph, scopeId('t-types')), 'start t-types');
+  graph = applyStep(completeNode(graph, scopeId('t-types')), 'complete t-types');
+  graph = applyStep(startNode(graph, scopeId('t-layout')), 'start t-layout');
+  graph = applyStep(completeNode(graph, scopeId('t-layout')), 'complete t-layout');
 
   // Branch 2 -> leaves tasks in in_progress, submitted, approved, and rejected.
-  graph = applyStep(startNode(graph, 't-canvas-render'), 'start t-canvas-render');
-
-  graph = applyStep(startNode(graph, 't-gesture-cam'), 'start t-gesture-cam');
-  graph = applyStep(submitNode(graph, 't-gesture-cam'), 'submit t-gesture-cam');
-
-  graph = applyStep(startNode(graph, 't-node-inspector'), 'start t-node-inspector');
-  graph = applyStep(submitNode(graph, 't-node-inspector'), 'submit t-node-inspector');
-  graph = applyStep(approveNode(graph, 't-node-inspector'), 'approve t-node-inspector');
-
-  graph = applyStep(startNode(graph, 't-perf-audit'), 'start t-perf-audit');
-  graph = applyStep(submitNode(graph, 't-perf-audit'), 'submit t-perf-audit');
   graph = applyStep(
-    rejectNode(graph, 't-perf-audit', 'Capture 120fps Android trace before sign-off'),
+    startNode(graph, scopeId('t-canvas-render')),
+    'start t-canvas-render',
+  );
+
+  graph = applyStep(
+    startNode(graph, scopeId('t-gesture-cam')),
+    'start t-gesture-cam',
+  );
+  graph = applyStep(
+    submitNode(graph, scopeId('t-gesture-cam')),
+    'submit t-gesture-cam',
+  );
+
+  graph = applyStep(
+    startNode(graph, scopeId('t-node-inspector')),
+    'start t-node-inspector',
+  );
+  graph = applyStep(
+    submitNode(graph, scopeId('t-node-inspector')),
+    'submit t-node-inspector',
+  );
+  graph = applyStep(
+    approveNode(graph, scopeId('t-node-inspector')),
+    'approve t-node-inspector',
+  );
+
+  graph = applyStep(startNode(graph, scopeId('t-perf-audit')), 'start t-perf-audit');
+  graph = applyStep(
+    submitNode(graph, scopeId('t-perf-audit')),
+    'submit t-perf-audit',
+  );
+  graph = applyStep(
+    rejectNode(
+      graph,
+      scopeId('t-perf-audit'),
+      'Capture 120fps Android trace before sign-off',
+    ),
     'reject t-perf-audit',
   );
 
@@ -236,6 +286,37 @@ export function createSampleGoalGraph(): GoalGraph {
   }
 
   return graph;
+}
+
+/**
+ * Builds the prototype GoalGraph exclusively through valid Goal Engine API calls
+ * so all 7 GoalNodeStatus values are represented legally.
+ */
+export function createSampleGoalGraph(): GoalGraph {
+  return buildSampleGoalGraphWithIds(SAMPLE_GOAL_ID, '');
+}
+
+/**
+ * Builds an independent sample GoalGraph whose `goalId` and node IDs do not collide
+ * with any existing user or sample goals in the workspace.
+ */
+export function createUniqueSampleGoalGraph(
+  existingGoalIds: readonly GoalId[],
+  existingNodeIds: ReadonlySet<NodeId> = new Set<NodeId>(),
+): GoalGraph {
+  const takenGoals = new Set<GoalId>(existingGoalIds);
+  let attempt = 1;
+
+  while (true) {
+    const suffix = attempt === 1 ? '' : `-demo-${attempt}`;
+    const candidateGoalId = attempt === 1 ? SAMPLE_GOAL_ID : `${SAMPLE_GOAL_ID}-${attempt}`;
+    const candidateRootId = `${SAMPLE_MAIN_GOAL_NODE_ID}${suffix}`;
+
+    if (!takenGoals.has(candidateGoalId) && !existingNodeIds.has(candidateRootId)) {
+      return buildSampleGoalGraphWithIds(candidateGoalId, suffix);
+    }
+    attempt += 1;
+  }
 }
 
 /** Returns an empty GoalGraph for exercising the Goal Tree empty state. */

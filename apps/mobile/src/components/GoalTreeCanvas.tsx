@@ -9,12 +9,7 @@ import {
   useFont,
   type SkFont,
 } from '@shopify/react-native-skia';
-import {
-  canvasTokens,
-  colors,
-  statusTokens,
-  type GoalStatusToken,
-} from '@tracci/design-tokens';
+import { type GoalStatusToken } from '@tracci/design-tokens';
 import {
   hitTestNode,
   layoutHorizontalTree,
@@ -43,6 +38,7 @@ import {
 import {
   GestureDetector,
   useCompetingGestures,
+  useLongPressGesture,
   usePanGesture,
   usePinchGesture,
   useSimultaneousGestures,
@@ -66,11 +62,11 @@ import {
   type FontMeasurer,
   getVisibleWorldBounds,
   isRectVisible,
-  MAX_CAMERA_ZOOM,
   MIN_CAMERA_ZOOM,
   screenToWorld,
   truncateLabel,
 } from './goalTreeCanvasUtils.ts';
+import { useAppTheme } from '../theme/ThemeContext.tsx';
 
 const FONT_REGULAR = require('../../assets/fonts/DroidSans.ttf');
 const FONT_BOLD = require('../../assets/fonts/DroidSans-Bold.ttf');
@@ -94,6 +90,10 @@ export interface GoalTreeCanvasProps {
   graph: GoalGraph;
   selectedNodeId: NodeId | null;
   onSelectNode: (nodeId: NodeId | null) => void;
+  onLongPressNode?: (nodeId: NodeId) => void;
+  focusedNodeIds?: ReadonlySet<NodeId> | null;
+  matchedNodeIds?: ReadonlySet<NodeId> | null;
+  onViewportBoundsChange?: (bounds: LayoutBounds | null) => void;
   canvasRef?: React.Ref<GoalTreeCanvasHandle>;
 }
 
@@ -153,9 +153,19 @@ export const GoalTreeCanvas = forwardRef<
   GoalTreeCanvasHandle,
   GoalTreeCanvasProps
 >(function GoalTreeCanvas(
-  { graph, selectedNodeId, onSelectNode, canvasRef },
+  {
+    graph,
+    selectedNodeId,
+    onSelectNode,
+    onLongPressNode,
+    focusedNodeIds = null,
+    matchedNodeIds = null,
+    onViewportBoundsChange,
+    canvasRef,
+  },
   ref,
 ) {
+  const { colors, statusTokens, canvasTokens } = useAppTheme();
   const rawTitleFont = useFont(FONT_BOLD, 14 * FONT_SUPERSAMPLE);
   const rawMetaFont = useFont(FONT_REGULAR, 10.5 * FONT_SUPERSAMPLE);
   const rawBadgeFont = useFont(FONT_BOLD, 10 * FONT_SUPERSAMPLE);
@@ -171,6 +181,7 @@ export const GoalTreeCanvas = forwardRef<
   const containerRef = useRef<React.ComponentRef<typeof View>>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [settledBounds, setSettledBounds] = useState<LayoutBounds | null>(null);
+  const prevRootKeyRef = useRef('');
   const prevNodeCountRef = useRef(0);
   const prevViewportRef = useRef({ width: 0, height: 0 });
   const prevSelectedNodeIdRef = useRef<NodeId | null>(null);
@@ -237,7 +248,7 @@ export const GoalTreeCanvas = forwardRef<
         height: Math.max(1, maxY - minY),
       };
     });
-  }, [layout]);
+  }, [layout, colors, statusTokens, canvasTokens]);
 
   const staticNodes = useMemo<StaticNodeRenderModel[]>(() => {
     return layout.nodes.map((positioned) => {
@@ -289,7 +300,7 @@ export const GoalTreeCanvas = forwardRef<
         showProgressBar: isParent || node.progress > 0,
       };
     });
-  }, [layout, titleMeasurer, metaMeasurer, badgeMeasurer]);
+  }, [layout, titleMeasurer, metaMeasurer, badgeMeasurer, statusTokens]);
 
   // Camera shared values live strictly on the UI thread.
   const translateX = useSharedValue(0);
@@ -314,15 +325,15 @@ export const GoalTreeCanvas = forwardRef<
 
   const updateSettledBounds = useCallback(
     (tx: number, ty: number, sc: number) => {
+      const cam = { translateX: tx, translateY: ty, scale: sc };
       setSettledBounds(
-        getVisibleWorldBounds(
-          { translateX: tx, translateY: ty, scale: sc },
-          viewport.width,
-          viewport.height,
-        ),
+        getVisibleWorldBounds(cam, viewport.width, viewport.height),
+      );
+      onViewportBoundsChange?.(
+        getVisibleWorldBounds(cam, viewport.width, viewport.height, 0),
       );
     },
-    [viewport.width, viewport.height],
+    [viewport.width, viewport.height, onViewportBoundsChange],
   );
 
   const markCameraMovedByUser = useCallback(() => {
@@ -344,8 +355,11 @@ export const GoalTreeCanvas = forwardRef<
       setSettledBounds(
         getVisibleWorldBounds(next, viewport.width, viewport.height),
       );
+      onViewportBoundsChange?.(
+        getVisibleWorldBounds(next, viewport.width, viewport.height, 0),
+      );
     },
-    [translateX, translateY, scale, viewport.width, viewport.height],
+    [translateX, translateY, scale, viewport.width, viewport.height, onViewportBoundsChange],
   );
 
   const fitToScreen = useCallback(
@@ -411,10 +425,12 @@ export const GoalTreeCanvas = forwardRef<
     [fitToScreen, zoomByFactor],
   );
 
-  // Coordinate initial fit, desktop inspector-aware framing, and user-camera preservation.
+  // Coordinate initial fit, goal-switch fit reset, desktop framing, and user-camera preservation.
+  const rootKey = graph.mainGoalIds.join('|');
   useEffect(() => {
     const count = layout.nodes.length;
     if (count === 0) {
+      prevRootKeyRef.current = '';
       prevNodeCountRef.current = 0;
       prevViewportRef.current = viewport;
       prevSelectedNodeIdRef.current = selectedNodeId;
@@ -428,13 +444,21 @@ export const GoalTreeCanvas = forwardRef<
       return;
     }
 
+    const prevRootKey = prevRootKeyRef.current;
     const prevCount = prevNodeCountRef.current;
     const prevViewport = prevViewportRef.current;
     const prevSelected = prevSelectedNodeIdRef.current;
 
+    prevRootKeyRef.current = rootKey;
     prevNodeCountRef.current = count;
     prevViewportRef.current = viewport;
     prevSelectedNodeIdRef.current = selectedNodeId;
+
+    const rootChanged = prevRootKey !== '' && prevRootKey !== rootKey;
+    if (rootChanged) {
+      hasUserMovedCameraRef.current = false;
+      autoInspectorPanRef.current = null;
+    }
 
     const isFirstReady =
       prevCount === 0 || prevViewport.width <= 0 || prevViewport.height <= 0;
@@ -447,7 +471,7 @@ export const GoalTreeCanvas = forwardRef<
       prevViewport.height !== viewport.height;
     const selectionChanged = selectedNodeId !== prevSelected;
 
-    if (isFirstReady) {
+    if (isFirstReady || rootChanged) {
       fitToScreen(false);
       return;
     }
@@ -528,6 +552,7 @@ export const GoalTreeCanvas = forwardRef<
 
     updateSettledBounds(current.translateX, current.translateY, current.scale);
   }, [
+    rootKey,
     viewport,
     layout,
     selectedNodeId,
@@ -622,6 +647,17 @@ export const GoalTreeCanvas = forwardRef<
     [layout, onSelectNode],
   );
 
+  const handleWorldLongPress = useCallback(
+    (worldX: number, worldY: number) => {
+      const hit = hitTestNode(layout, worldX, worldY, 6);
+      if (hit) {
+        onSelectNode(hit.id);
+        onLongPressNode?.(hit.id);
+      }
+    },
+    [layout, onSelectNode, onLongPressNode],
+  );
+
   const panGesture = usePanGesture({
     maxPointers: 1,
     minDistance: 6,
@@ -707,8 +743,23 @@ export const GoalTreeCanvas = forwardRef<
     },
   });
 
+  const longPressGesture = useLongPressGesture({
+    minDuration: 450,
+    maxDistance: 10,
+    onActivate: (event) => {
+      'worklet';
+      const worldPoint = screenToWorld(event.x, event.y, {
+        translateX: translateX.value,
+        translateY: translateY.value,
+        scale: scale.value,
+      });
+      scheduleOnRN(handleWorldLongPress, worldPoint.x, worldPoint.y);
+    },
+  });
+
   const panAndPinch = useSimultaneousGestures(panGesture, pinchGesture);
-  const composedGesture = useCompetingGestures(panAndPinch, tapGesture);
+  const pressGestures = useCompetingGestures(longPressGesture, tapGesture);
+  const composedGesture = useCompetingGestures(panAndPinch, pressGestures);
 
   const visibleEdges = useMemo(
     () =>
@@ -746,7 +797,11 @@ export const GoalTreeCanvas = forwardRef<
     selectedNodeId !== null ? layout.nodeMap[selectedNodeId] ?? null : null;
 
   return (
-    <View ref={containerRef} style={styles.container} onLayout={handleLayout}>
+    <View
+      ref={containerRef}
+      style={[styles.container, { backgroundColor: colors.background }]}
+      onLayout={handleLayout}
+    >
       <GestureDetector gesture={composedGesture}>
         <Canvas opaque style={styles.canvas}>
           <RoundedRect
@@ -772,16 +827,22 @@ export const GoalTreeCanvas = forwardRef<
                 selectedNodeId !== null &&
                 (item.edge.fromId === selectedNodeId ||
                   item.edge.toId === selectedNodeId);
+              const inFocus =
+                (!focusedNodeIds ||
+                  (focusedNodeIds.has(item.edge.fromId) &&
+                    focusedNodeIds.has(item.edge.toId))) &&
+                (!matchedNodeIds ||
+                  matchedNodeIds.has(item.edge.fromId) ||
+                  matchedNodeIds.has(item.edge.toId));
+              const baseOpacity = touchesSelection
+                ? 0.95
+                : item.edge.satisfied
+                  ? 0.65
+                  : 0.42;
               return (
                 <Group
                   key={item.edge.id}
-                  opacity={
-                    touchesSelection
-                      ? 0.95
-                      : item.edge.satisfied
-                        ? 0.65
-                        : 0.42
-                  }
+                  opacity={inFocus ? baseOpacity : 0.14}
                 >
                   <Path
                     path={item.svgPath}
@@ -808,6 +869,13 @@ export const GoalTreeCanvas = forwardRef<
                 selectedNodeId !== null &&
                 (item.edge.fromId === selectedNodeId ||
                   item.edge.toId === selectedNodeId);
+              const inFocus =
+                (!focusedNodeIds ||
+                  (focusedNodeIds.has(item.edge.fromId) &&
+                    focusedNodeIds.has(item.edge.toId))) &&
+                (!matchedNodeIds ||
+                  matchedNodeIds.has(item.edge.fromId) ||
+                  matchedNodeIds.has(item.edge.toId));
               return (
                 <Path
                   key={item.edge.id}
@@ -815,7 +883,7 @@ export const GoalTreeCanvas = forwardRef<
                   style="stroke"
                   strokeWidth={touchesSelection ? 2.75 : 2.1}
                   strokeCap="round"
-                  opacity={touchesSelection ? 1 : 0.92}
+                  opacity={inFocus ? (touchesSelection ? 1 : 0.92) : 0.18}
                   color={item.color}
                 />
               );
@@ -823,28 +891,16 @@ export const GoalTreeCanvas = forwardRef<
 
             {/* Selection focus ring */}
             {selectedPositioned ? (
-              <Group>
-                <RoundedRect
-                  x={selectedPositioned.x - 5}
-                  y={selectedPositioned.y - 5}
-                  width={selectedPositioned.width + 10}
-                  height={selectedPositioned.height + 10}
-                  r={16}
-                  style="stroke"
-                  strokeWidth={4}
-                  color={canvasTokens.selectionGlow}
-                />
-                <RoundedRect
-                  x={selectedPositioned.x - 2}
-                  y={selectedPositioned.y - 2}
-                  width={selectedPositioned.width + 4}
-                  height={selectedPositioned.height + 4}
-                  r={14}
-                  style="stroke"
-                  strokeWidth={1.75}
-                  color={canvasTokens.selectionRing}
-                />
-              </Group>
+              <RoundedRect
+                x={selectedPositioned.x - 2.5}
+                y={selectedPositioned.y - 2.5}
+                width={selectedPositioned.width + 5}
+                height={selectedPositioned.height + 5}
+                r={14}
+                style="stroke"
+                strokeWidth={2}
+                color={canvasTokens.selectionRing}
+              />
             ) : null}
 
             {/* Node cards */}
@@ -861,6 +917,10 @@ export const GoalTreeCanvas = forwardRef<
               } = item;
               const { x, y, width, height, node } = positioned;
               const isSelected = node.id === selectedNodeId;
+              const isMatched = matchedNodeIds ? matchedNodeIds.has(node.id) : false;
+              const isInFocus = !focusedNodeIds || focusedNodeIds.has(node.id);
+              const passesFilter = !matchedNodeIds || isMatched || isSelected;
+              const nodeOpacity = isInFocus && passesFilter ? 1 : 0.24;
               const isMainGoal = node.kind === 'main_goal';
               const barTrackWidth = width - 36;
               const barFillWidth = Math.max(
@@ -869,7 +929,7 @@ export const GoalTreeCanvas = forwardRef<
               );
 
               return (
-                <Group key={node.id}>
+                <Group key={node.id} opacity={nodeOpacity}>
                   <RoundedRect
                     x={x}
                     y={y}
@@ -885,8 +945,14 @@ export const GoalTreeCanvas = forwardRef<
                     height={height}
                     r={12}
                     style="stroke"
-                    strokeWidth={isSelected ? 1.85 : isMainGoal ? 1.75 : 1.2}
-                    color={isSelected ? canvasTokens.selectionRing : token.border}
+                    strokeWidth={isSelected || isMatched ? 1.85 : isMainGoal ? 1.75 : 1.2}
+                    color={
+                      isSelected
+                        ? canvasTokens.selectionRing
+                        : isMatched
+                          ? colors.primary
+                          : token.border
+                    }
                   />
 
                   {/* Left status accent indicator */}
@@ -991,7 +1057,6 @@ export const GoalTreeCanvas = forwardRef<
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.background,
   },
   canvas: {
     flex: 1,

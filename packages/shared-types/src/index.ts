@@ -17,6 +17,9 @@ export type GoalNodeStatus =
 /** Structural role of a node within a goal tree. */
 export type GoalNodeKind = 'main_goal' | 'milestone' | 'task';
 
+/** Optional user-assigned priority level for a goal or task node. */
+export type GoalPriority = 'low' | 'medium' | 'high' | 'critical';
+
 /** Derived bottom-up progress breakdown for a node. */
 export interface GoalProgress {
   /** Normalized progress in [0, 1], computed from required children only. */
@@ -35,7 +38,10 @@ export interface GoalNode {
   kind: GoalNodeKind;
   title: string;
   description?: string;
-  /** Sibling sort order (or sequential order among main_goal roots). */
+  priority?: GoalPriority;
+  /** Optional target deadline formatted strictly as YYYY-MM-DD. */
+  deadline?: string;
+  /** Sibling sort order (or display order among independent main_goal roots). */
   order: number;
   status: GoalNodeStatus;
   /** ALL prerequisite nodes must be completed before this node unlocks. */
@@ -59,7 +65,7 @@ export interface GoalTreeNode extends GoalNode {
 
 /** Normalized graph store supporting O(1) node lookup and cross-branch prerequisites. */
 export interface GoalGraph {
-  /** Ordered root NodeIds of main_goal nodes (sequentially unlocked). */
+  /** Ordered root NodeIds of independent main_goal trees. */
   mainGoalIds: readonly NodeId[];
   nodes: Readonly<Record<NodeId, GoalNode>>;
 }
@@ -72,6 +78,9 @@ export interface GoalNodeInput {
   kind: GoalNodeKind;
   title: string;
   description?: string;
+  priority?: GoalPriority;
+  /** Optional target deadline formatted strictly as YYYY-MM-DD. */
+  deadline?: string;
   order: number;
   status?: GoalNodeStatus;
   prerequisiteIds?: readonly NodeId[];
@@ -115,6 +124,8 @@ export type ValidationCode =
   | 'DUPLICATE_PREREQUISITE'
   | 'CIRCULAR_DEPENDENCY'
   | 'HIERARCHY_DEPENDENCY_DEADLOCK'
+  | 'CROSS_GOAL_DEPENDENCY'
+  // Retained in ValidationCode for public API compatibility; superseded in Phase 1A/1B.
   | 'CROSS_GOAL_BACKWARD_DEPENDENCY'
   | 'MULTIPLE_ACTIVE_MAIN_GOALS'
   | 'SEQUENTIAL_MAIN_GOAL_VIOLATION'
@@ -122,7 +133,23 @@ export type ValidationCode =
   | 'EMPTY_GOAL_COMPLETED'
   | 'INCOMPLETE_REQUIRED_CHILDREN'
   | 'UNAPPROVED_COMPLETION'
-  | 'INVALID_TRANSITION';
+  | 'INVALID_TRANSITION'
+  | 'REJECTION_REASON_REQUIRED'
+  | 'INVALID_GRAPH'
+  | 'INVALID_NODE'
+  | 'INVALID_NODE_KIND'
+  | 'INVALID_NODE_STATUS'
+  | 'INVALID_ORDER'
+  | 'INVALID_NODE_FLAG'
+  | 'INVALID_PREREQUISITE_LIST'
+  | 'INVALID_HIERARCHY'
+  | 'INVALID_APPROVAL_STATE'
+  | 'INVALID_PROGRESS'
+  | 'INVALID_REJECTION_METADATA'
+  | 'INVALID_PRIORITY'
+  | 'INVALID_DEADLINE'
+  | 'NODE_HAS_CHILDREN'
+  | 'NODE_IS_PREREQUISITE';
 
 export interface ValidationIssue {
   code: ValidationCode;
